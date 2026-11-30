@@ -21,15 +21,21 @@ SERVER="path/to/native/iroh-echo serve" node run.mjs 4
 PAGE=p3.html SERVER=... node run.mjs 1           # the wasip3 build
 # headed: start server + host, then open the printed URL in Chrome
 HEADED=1 SERVER=... node run.mjs 4
+# n0 relays on (needs network); RELAY_ONLY=1: the page gets only id + relay URL
+RELAYS=1 RELAY_ONLY=1 SERVER=... node run.mjs 4 "chacha=1&watch=5"
 ```
 
 `TEST_HOST` overrides the host command (default `cargo run -q -p
 webview-sockets-host --example test-host --`). Query parameters of the page:
-`id`, `addr` (repeatable), `mib`, `pings`, `connects`, `chacha=1`.
+`id`, `addr` (repeatable), `mib`, `pings`, `connects`, `chacha=1`,
+`relay=<url>` (relays on, dial via this relay), `watch=<s>` (report the
+relay -> direct switch).
 
 Files: `index.html` (wasip2 import map), `p3.html` (wasip3 import map),
 `main.js` (args, stdout, runs `wasi:cli/run`), `build.sh` (jco transpile
 with `--async-mode jspi`, copies the shims), `run.mjs` (end-to-end).
 
-Not yet: TCP (iroh relays) and name lookup; with relays off the endpoint
-needs the server's direct address.
+TCP (relays) and name lookup go over the host's `/.well-known/webview-sockets/tcp`
+route (prototype, WASI 0.2 only; the p3 page still has no TCP). iroh needs
+the scratch n0-dns-resolver patch that resolves A/AAAA with getaddrinfo on
+WASI: DNS over UDP opens a socket per query and hits the per-tab limit.
