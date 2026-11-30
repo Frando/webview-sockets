@@ -15,7 +15,7 @@
 //
 // Socket: localAddress, localPort, remoteAddress, remotePort (connected),
 // interfaceAddrs, maxGsoSegments, groSegments, closed, bufferedAmount,
-// send(data, address?, port?, { segmentSize?, ecn?, dnsQueryType? }), close(),
+// send(data, address?, port?, { segmentSize?, ecn?, dnsQueryType? }), flush(), close(),
 // onmessage({ data, address, port, ecn, segmentSize? }),
 // onerror({ name, code, message }) for failed sends (socket stays open),
 // onclose({ code, reason, error? }).
@@ -354,6 +354,11 @@
       const at = this._reserve(bytes.length);
       this._buf.set(bytes, at);
       this._scheduleFlush();
+    }
+
+    // Sends the datagrams queued so far now instead of in a microtask.
+    flush() {
+      this._flush();
     }
 
     close() {

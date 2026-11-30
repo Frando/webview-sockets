@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>iroh-wasi</title>
+<!-- WASI imports of the transpiled component: preview2-shim, with sockets
+     and io from webview-sockets' wasi/ directory. build.sh fills pkg/. -->
+<script type="importmap">
+{
+  "imports": {
+    "jco-shim/": "./pkg/shim/",
+    "@bytecodealliance/preview2-shim/cli": "./pkg/shim/browser/cli.js",
+    "@bytecodealliance/preview2-shim/clocks": "./pkg/shim/browser/clocks.js",
+    "@bytecodealliance/preview2-shim/filesystem": "./pkg/shim/browser/filesystem.js",
+    "@bytecodealliance/preview2-shim/random": "./pkg/shim/browser/random.js",
+    "@bytecodealliance/preview2-shim/io": "./pkg/wasi/io.js",
+    "@bytecodealliance/preview2-shim/sockets": "./pkg/wasi/sockets.js"
+  }
+}
+</script>
+<script src="/.well-known/webview-sockets/polyfill.js"></script>
+<style>body { font: 14px monospace; margin: 1em; } pre { white-space: pre-wrap; }</style>
+</head>
+<body>
+<h3>iroh in the browser over WASI sockets</h3>
+<p>An iroh endpoint (Rust, wasm32-wasip2, transpiled with jco) dials a native
+iroh endpoint. Its UDP sockets are host sockets via webview-sockets.</p>
+<form id="form">
+  endpoint id <input name="id" size="70"> address <input name="addr" value="127.0.0.1:4433" size="22">
+  MiB <input name="mib" value="4" size="3"> <button>dial</button>
+</form>
+<pre id="log"></pre>
+<script type="module" src="main.js"></script>
+</body>
+</html>
