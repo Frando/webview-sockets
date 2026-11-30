@@ -30,7 +30,7 @@ const firstLine = (child, pattern) => new Promise((resolve, reject) => {
   child.on("exit", (code) => reject(new Error(`${child.spawnargs[0]} exited with ${code}`)));
 });
 const cleanup = () => children.forEach((child) => child.kill());
-process.on("SIGINT", () => { cleanup(); process.exit(130); });
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { cleanup(); process.exit(130); });
 
 const server = start((process.env.SERVER ?? "iroh-echo serve").split(" "), []);
 const [, id, serverPort] = await firstLine(server, /^ECHO-SERVER (\S+) (\d+)/);
