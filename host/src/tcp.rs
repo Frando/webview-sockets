@@ -37,6 +37,7 @@ use axum::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::oneshot,
 };
 use tracing::{Instrument, debug, field, info_span};
 use webview_sockets_proto::{DnsQueryType, ErrorCode, TOKEN_LEN, close_code};
@@ -135,8 +136,8 @@ fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
 
 async fn run(host: UdpHost, origin: String, mut ws: WebSocket) {
     match setup(&host, &origin, &mut ws).await {
-        Ok(Some((guard, stream))) => {
-            let code = pump(&mut ws, stream).await;
+        Ok(Some((guard, close_rx, stream))) => {
+            let code = pump(&mut ws, stream, close_rx).await;
             drop(guard);
             if let Some(code) = code {
                 close(ws, code).await;
@@ -156,7 +157,7 @@ async fn setup(
     host: &UdpHost,
     origin: &str,
     ws: &mut WebSocket,
-) -> Result<Option<(crate::session::SessionGuard, TcpStream)>, Reject> {
+) -> Result<Option<(crate::session::SessionGuard, oneshot::Receiver<u16>, TcpStream)>, Reject> {
     let limits = &host.inner.config.limits;
     let msg = match tokio::time::timeout(limits.hello_timeout, ws.recv()).await {
         Ok(Some(Ok(Message::Binary(msg)))) => msg,
@@ -164,7 +165,7 @@ async fn setup(
     };
     let (token, open) =
         decode_open(&msg).ok_or_else(|| Reject::new(ErrorCode::InvalidInput, "bad OPEN"))?;
-    let (guard, _close_rx) = host.register(&token, origin)?;
+    let (guard, close_rx) = host.register(&token, origin)?;
     tracing::Span::current().record("tab", guard.tab.0);
     match open {
         Open::Lookup { host: name, dns } => {
@@ -198,7 +199,7 @@ async fn setup(
                             .await
                             .map_err(|_| Reject::new(ErrorCode::Io, "websocket closed"))?;
                         debug!(%local, %remote, "tcp connected");
-                        return Ok(Some((guard, stream)));
+                        return Ok(Some((guard, close_rx, stream)));
                     }
                     Ok(Err(err)) => last_err = Some(format!("connect {remote}: {err}")),
                     Err(_) => last_err = Some(format!("connect {remote}: timed out")),
@@ -212,13 +213,19 @@ async fn setup(
     }
 }
 
-/// Copies bytes both ways until both directions ended or one side failed.
-async fn pump(ws: &mut WebSocket, stream: TcpStream) -> Option<u16> {
+/// Copies bytes both ways until both directions ended, one side failed, or
+/// the host closes the session (revoked, navigated, setting off).
+async fn pump(
+    ws: &mut WebSocket,
+    stream: TcpStream,
+    mut close_rx: oneshot::Receiver<u16>,
+) -> Option<u16> {
     let (mut rd, mut wr) = stream.into_split();
     let mut buf = vec![0u8; READ_LEN];
     let (mut read_open, mut write_open) = (true, true);
     while read_open || write_open {
         tokio::select! {
+            code = &mut close_rx => return Some(code.unwrap_or(close_code::NORMAL)),
             res = rd.read(&mut buf), if read_open => match res {
                 Ok(n) => {
                     if n == 0 {
