@@ -39,7 +39,9 @@ async function run(id, addrs, mib) {
   const t0 = performance.now();
   try {
     const { run } = await import(window.IROH_WASI_COMPONENT ?? "./pkg/iroh-echo/iroh-echo.js");
-    log.textContent += `component loaded in ${(performance.now() - t0).toFixed(0)} ms\n`;
+    const loaded = `component loaded in ${(performance.now() - t0).toFixed(0)} ms`;
+    console.log(loaded);
+    log.textContent += `${loaded}\n`;
     await run.run();
   } catch (err) {
     console.error(err);
