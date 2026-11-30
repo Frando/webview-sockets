@@ -15,7 +15,8 @@ import { flushSends } from "./sockets.js";
 
 export * from "jco-shim/browser/io.js";
 
-const SLICE_MS = 4;
+// `?slice=<ms>` on the page overrides it (for measurements).
+const SLICE_MS = Number(globalThis.location?.search && new URLSearchParams(location.search).get("slice")) || 4;
 let lastYield = performance.now();
 
 const channel = new MessageChannel();
