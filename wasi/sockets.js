@@ -12,10 +12,11 @@
 // UDP maps 1:1: bind -> webviewSockets.udp.bind, send -> Socket.send (the
 // socket coalesces all datagrams sent between two polls into one WebSocket
 // message), received datagrams are queued until the guest calls receive().
-// TCP and name lookup are not supported yet (they throw "not-supported").
-import { pollableCreate } from "jco-shim/browser/io.js";
+// TCP (client side: connect, streams, shutdown; no listen) maps to
+// webviewSockets.tcp.connect, one host TCP connection per socket; name
+// lookup to webviewSockets.tcp.lookup (the host's resolver).
+import { pollableCreate, inputStreamCreate, outputStreamCreate, ioErrorCreate } from "jco-shim/browser/io.js";
 import { WasiResource } from "jco-shim/common/resource.js";
-import { tcp as unsupportedTcp, tcpCreateSocket as unsupportedTcpCreate } from "jco-shim/browser/sockets.js";
 
 const symbolDispose = Symbol.dispose || Symbol.for("dispose");
 
@@ -115,16 +116,276 @@ const defaultNetwork = new Network();
 export const network = { Network };
 export const instanceNetwork = { instanceNetwork: () => defaultNetwork };
 
-class ResolveAddressStream extends WasiResource {
-  resolveNextAddress = unsupported;
-  subscribe = unsupported;
+function ipAddress(text) {
+  if (text.includes(":")) return { tag: "ipv6", val: parseIpv6(text) };
+  return { tag: "ipv4", val: text.split(".").map(Number) };
 }
 
-export const ipNameLookup = { ResolveAddressStream, resolveAddresses: unsupported };
+// Polls `ready` on a short timer: WebSocket has no "buffer drained" event.
+function waitUntil(ready) {
+  return new Promise((resolve) => {
+    const check = () => (ready() ? resolve() : setTimeout(check, 1));
+    check();
+  });
+}
 
-// TCP: not yet, the stub classes from preview2-shim.
-export const tcp = unsupportedTcp;
-export const tcpCreateSocket = unsupportedTcpCreate;
+// ---- ip-name-lookup ----
+
+class ResolveAddressStream extends WasiResource {
+  constructor(name) {
+    super();
+    this._done = false;
+    this._error = null;
+    this._addrs = [];
+    this._signal = new Signal();
+    webviewSockets.tcp.lookup(name).then(
+      (addrs) => {
+        this._addrs = addrs.map(ipAddress);
+        this._done = true;
+        this._signal.wake();
+      },
+      (err) => {
+        this._error = err && err.udpCode === "NameNotResolved" ? "name-unresolvable" : errorCode(err);
+        if (this._error === "unknown") this._error = "name-unresolvable";
+        this._done = true;
+        this._signal.wake();
+      },
+    );
+  }
+  resolveNextAddress() {
+    if (!this._done) throw "would-block";
+    if (this._error) throw this._error;
+    return this._addrs.shift();
+  }
+  subscribe() {
+    return pollableCreate({ ready: () => this._done, wait: () => this._signal.promise });
+  }
+}
+
+export const ipNameLookup = {
+  ResolveAddressStream,
+  resolveAddresses(_network, name) {
+    if (typeof webviewSockets === "undefined" || !webviewSockets.tcp) throw "not-supported";
+    return new ResolveAddressStream(name);
+  },
+};
+
+// ---- tcp ----
+
+// Bytes buffered towards the host before check-write returns 0.
+const TCP_MAX_BUFFERED = 1024 * 1024;
+// Largest write permit.
+const TCP_PERMIT = 64n * 1024n;
+
+class TcpSocket extends WasiResource {
+  constructor(family) {
+    super();
+    this._family = family;
+    this._local = null;
+    this._connect = null; // { done, error, conn }
+    this._connected = false;
+    this._signal = new Signal();
+    // Receive side.
+    this._queue = [];
+    this._queued = 0;
+    this._eof = false;
+    this._error = null;
+    this._received = new Signal();
+    this._sendShut = false;
+  }
+
+  startBind(_network, localAddress) {
+    if (this._local || this._connect) throw "invalid-state";
+    if (localAddress.tag !== this._family) throw "invalid-argument";
+    this._local = localAddress; // The host picks the real local address on connect.
+  }
+  finishBind() {
+    if (!this._local) throw "not-in-progress";
+  }
+
+  startConnect(_network, remoteAddress) {
+    if (this._connect) throw "invalid-state";
+    if (remoteAddress.tag !== this._family) throw "invalid-argument";
+    if (typeof webviewSockets === "undefined" || !webviewSockets.tcp) throw "not-supported";
+    const connect = { done: false, error: null, conn: null };
+    this._connect = connect;
+    this._remote = remoteAddress;
+    webviewSockets.tcp.connect(ipText(remoteAddress), remoteAddress.val.port).then(
+      (conn) => {
+        connect.conn = conn;
+        connect.done = true;
+        conn.ondata = (data) => {
+          this._queue.push(data);
+          this._queued += data.length;
+          this._received.wake();
+        };
+        conn.onend = () => {
+          this._eof = true;
+          this._received.wake();
+        };
+        conn.onclose = (event) => {
+          if (!this._eof) this._error = event.error ? event.error.message : "connection closed";
+          this._eof = true;
+          this._received.wake();
+        };
+        this._signal.wake();
+      },
+      (err) => {
+        console.warn("webview-sockets-wasi: tcp connect failed", err);
+        const code = errorCode(err);
+        connect.error = code === "unknown" ? "connection-refused" : code;
+        connect.done = true;
+        this._signal.wake();
+      },
+    );
+  }
+
+  finishConnect() {
+    const connect = this._connect;
+    if (!connect || this._connected) throw "not-in-progress";
+    if (!connect.done) throw "would-block";
+    if (connect.error) throw connect.error;
+    this._connected = true;
+    const conn = connect.conn;
+    const self = this;
+    const input = inputStreamCreate({
+      read(len) {
+        if (self._queue.length === 0) {
+          if (self._error) throw { tag: "last-operation-failed", val: ioErrorCreate(self._error) };
+          if (self._eof) throw { tag: "closed" };
+          return new Uint8Array(0);
+        }
+        const max = Number(len);
+        const head = self._queue[0];
+        if (head.length <= max) {
+          self._queue.shift();
+          self._queued -= head.length;
+          return head;
+        }
+        self._queue[0] = head.subarray(max);
+        self._queued -= max;
+        return head.subarray(0, max);
+      },
+      blockingRead(len) {
+        return this.handler.read.call(this, len);
+      },
+      subscribe() {
+        return pollableCreate({
+          ready: () => self._queue.length > 0 || self._eof,
+          wait: () => self._received.promise,
+        });
+      },
+    });
+    const ready = () => self._error !== null || conn.bufferedAmount < TCP_MAX_BUFFERED;
+    const output = outputStreamCreate({
+      checkWrite() {
+        if (self._error) throw { tag: "last-operation-failed", val: ioErrorCreate(self._error) };
+        if (self._sendShut) throw { tag: "closed" };
+        return ready() ? TCP_PERMIT : 0n;
+      },
+      write(buf) {
+        conn.send(buf);
+      },
+      flush() {},
+      blockingFlush() {},
+      subscribe() {
+        return pollableCreate({ ready, wait: () => waitUntil(ready) });
+      },
+    });
+    return [input, output];
+  }
+
+  startListen() {
+    throw "not-supported";
+  }
+  finishListen() {
+    throw "not-supported";
+  }
+  accept() {
+    throw "not-supported";
+  }
+
+  localAddress() {
+    if (this._connected) {
+      const conn = this._connect.conn;
+      return socketAddress(conn.localAddress, conn.localPort);
+    }
+    if (this._local) return this._local;
+    throw "invalid-state";
+  }
+  remoteAddress() {
+    if (!this._connected) throw "invalid-state";
+    return this._remote;
+  }
+  isListening() {
+    return false;
+  }
+  addressFamily() {
+    return this._family;
+  }
+  setListenBacklogSize() {
+    throw "not-supported";
+  }
+  keepAliveEnabled() {
+    return false;
+  }
+  setKeepAliveEnabled() {}
+  keepAliveIdleTime() {
+    return 7200n * 1000000000n;
+  }
+  setKeepAliveIdleTime() {}
+  keepAliveInterval() {
+    return 75n * 1000000000n;
+  }
+  setKeepAliveInterval() {}
+  keepAliveCount() {
+    return 9;
+  }
+  setKeepAliveCount() {}
+  hopLimit() {
+    return 64;
+  }
+  setHopLimit() {}
+  receiveBufferSize() {
+    return 1024n * 1024n;
+  }
+  setReceiveBufferSize() {}
+  sendBufferSize() {
+    return 1024n * 1024n;
+  }
+  setSendBufferSize() {}
+
+  subscribe() {
+    return pollableCreate({
+      ready: () => !this._connect || this._connect.done,
+      wait: () => this._signal.promise,
+    });
+  }
+
+  shutdown(how) {
+    if (!this._connected) throw "invalid-state";
+    if ((how === "send" || how === "both") && !this._sendShut) {
+      this._sendShut = true;
+      this._connect.conn.shutdown();
+    }
+    if (how === "receive" || how === "both") {
+      this._queue = [];
+      this._eof = true;
+    }
+  }
+
+  [symbolDispose]() {
+    if (this._connect && this._connect.conn) this._connect.conn.close();
+  }
+}
+
+export const tcp = { TcpSocket };
+export const tcpCreateSocket = {
+  createTcpSocket(family) {
+    if (typeof webviewSockets === "undefined" || !webviewSockets.tcp) throw "not-supported";
+    return new TcpSocket(family);
+  },
+};
 
 // ---- udp ----
 

@@ -10,6 +10,9 @@
 //   webviewSockets.udp.connect(host, port, { dnsQueryType?, sendBufferSize?,
 //       receiveBufferSize?, gro? })
 //     -> Promise<Socket>   (host may be a name; the app resolves it)
+//   webviewSockets.tcp.connect(host, port, { dnsQueryType? })
+//     -> Promise<TcpConnection>   (prototype; host may be a name)
+//   webviewSockets.tcp.lookup(name, { dnsQueryType? }) -> Promise<string[]>
 //   webviewSockets.requestSession() -> Promise<{ url, token }>
 //   webviewSockets.UDPSocket          Direct Sockets compatibility class
 //
@@ -809,9 +812,142 @@
       value: UDPSocket, writable: true, configurable: true, enumerable: false,
     });
   }
+
+  // ---- TCP (prototype): one WebSocket per connection or lookup ----
+  //
+  // TcpConnection: localAddress, localPort, remoteAddress, remotePort,
+  // bufferedAmount, send(bytes), shutdown() (FIN), close(),
+  // ondata(Uint8Array), onend() (peer FIN), onclose({ code, error? }).
+
+  const TCP_PATH = "/.well-known/webview-sockets/tcp";
+  const KIND_TCP_OPEN = 0x20, KIND_TCP_CONNECTED = 0x21, KIND_TCP_ADDRS = 0x22;
+
+  function tcpOpen(token, op, host, port, dns) {
+    const name = new TextEncoder().encode(host);
+    if (name.length > 255) throw new TypeError("host name too long");
+    const out = new Uint8Array(2 + 32 + 2 + 1 + name.length + (op === 1 ? 2 : 0));
+    out[0] = KIND_TCP_OPEN;
+    out[1] = codec.VERSION;
+    for (let i = 0; i < 32; i++) out[2 + i] = parseInt(token.slice(2 * i, 2 * i + 2), 16);
+    out[34] = op;
+    out[35] = dns === "ipv4" ? 4 : dns === "ipv6" ? 6 : 0;
+    out[36] = name.length;
+    out.set(name, 37);
+    if (op === 1) {
+      out[37 + name.length] = port >> 8;
+      out[38 + name.length] = port & 0xff;
+    }
+    return out;
+  }
+
+  function readAddr(bytes, at) {
+    const family = bytes[at];
+    const len = family === 4 ? 4 : 16;
+    const ip = bytes.subarray(at + 1, at + 1 + len);
+    const address = family === 4 ? Array.from(ip).join(".") : codec.formatIpv6(ip);
+    const port = (bytes[at + 1 + len] << 8) | bytes[at + 2 + len];
+    return [{ address, port }, at + 3 + len];
+  }
+
+  function tcpUrl(url) {
+    return url.replace(codec.WS_PATH, TCP_PATH);
+  }
+
+  // Opens the WebSocket and resolves with { ws, reply } or rejects.
+  async function tcpHandshake(op, host, port, dns) {
+    for (let attempt = 0; ; attempt++) {
+      const current = await getSession();
+      const result = await new Promise((resolve) => {
+        const ws = new WebSocket(tcpUrl(current.url));
+        ws.binaryType = "arraybuffer";
+        ws.onopen = () => ws.send(tcpOpen(current.token, op, host, port, dns));
+        ws.onerror = () => {};
+        ws.onclose = (event) =>
+          resolve({ error: domError(`connection to the host closed (${event.code})`, "NetworkError") });
+        ws.onmessage = (event) => {
+          ws.onclose = null;
+          ws.onmessage = null;
+          const bytes = new Uint8Array(event.data);
+          if (bytes[0] === KIND_TCP_CONNECTED || bytes[0] === KIND_TCP_ADDRS) {
+            resolve({ ws, bytes });
+            return;
+          }
+          ws.close();
+          try {
+            const frame = codec.decodeFirst(bytes);
+            resolve({ error: frameError(frame), stale: frame.codeName === "NotAllowed" });
+          } catch (err) {
+            resolve({ error: domError(`bad reply from host: ${err.message}`, "NetworkError") });
+          }
+        };
+      });
+      if (result.ws) return result;
+      if (result.stale && attempt === 0) {
+        session = null;
+        continue;
+      }
+      throw result.error;
+    }
+  }
+
+  class TcpConnection {
+    constructor(ws, local, remote) {
+      this._ws = ws;
+      this.localAddress = local.address;
+      this.localPort = local.port;
+      this.remoteAddress = remote.address;
+      this.remotePort = remote.port;
+      this.ondata = null;
+      this.onend = null;
+      this.onclose = null;
+      ws.onmessage = (event) => {
+        const data = new Uint8Array(event.data);
+        if (data.length === 0) this.onend?.();
+        else this.ondata?.(data);
+      };
+      ws.onclose = (event) => {
+        const error = event.code === 1000 ? undefined : closeError(event.code, event.reason);
+        this.onclose?.({ code: event.code, error });
+      };
+    }
+    get bufferedAmount() {
+      return this._ws.bufferedAmount;
+    }
+    send(bytes) {
+      if (bytes.length > 0) this._ws.send(bytes);
+    }
+    shutdown() {
+      this._ws.send(EMPTY);
+    }
+    close() {
+      this._ws.close(1000);
+    }
+  }
+
+  async function tcpConnect(host, port, options = {}) {
+    const { ws, bytes } = await tcpHandshake(1, String(host), Number(port), options.dnsQueryType);
+    const [local, at] = readAddr(bytes, 1);
+    const [remote] = readAddr(bytes, at);
+    return new TcpConnection(ws, local, remote);
+  }
+
+  async function tcpLookup(name, options = {}) {
+    const { ws, bytes } = await tcpHandshake(2, String(name), 0, options.dnsQueryType);
+    ws.close(1000);
+    const out = [];
+    let at = 2;
+    for (let i = 0; i < bytes[1]; i++) {
+      const [addr, next] = readAddr(bytes, at);
+      out.push(addr.address);
+      at = next;
+    }
+    return out;
+  }
+
+  const tcp = Object.freeze({ connect: tcpConnect, lookup: tcpLookup });
   const udp = Object.freeze({ bind, connect });
   Object.defineProperty(window, "webviewSockets", {
-    value: Object.freeze({ version: codec.VERSION, udp, UDPSocket, requestSession }),
+    value: Object.freeze({ version: codec.VERSION, udp, tcp, UDPSocket, requestSession }),
     enumerable: true,
   });
 })();

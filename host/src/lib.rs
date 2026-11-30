@@ -36,10 +36,12 @@ mod policy;
 mod session;
 mod sock;
 mod store;
+mod tcp;
 
 pub use bridge::{BridgeRequest, bridge_reply, reply_script};
 pub use js::{INJECTED_JS, injected_js_for};
 pub use policy::HostPolicy;
+pub use tcp::TCP_WS_PATH;
 pub use webview_sockets_proto::WS_PATH;
 
 /// Identifies a browser tab, as chosen by the platform.

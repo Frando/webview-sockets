@@ -52,7 +52,10 @@ const NAME_CACHE_LEN: usize = 64;
 
 /// Returns the router with the WebSocket route on [`WS_PATH`].
 pub(crate) fn router(host: UdpHost) -> Router {
-    Router::new().route(WS_PATH, get(upgrade)).with_state(host)
+    Router::new()
+        .route(WS_PATH, get(upgrade))
+        .route(crate::tcp::TCP_WS_PATH, get(crate::tcp::upgrade))
+        .with_state(host)
 }
 
 /// Checks the upgrade request and starts a session on the WebSocket.
@@ -87,13 +90,13 @@ async fn upgrade(
 
 /// Why a connection or a send is refused.
 pub(crate) struct Reject {
-    code: ErrorCode,
-    message: String,
-    close: u16,
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
+    pub(crate) close: u16,
 }
 
 impl Reject {
-    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         let close = match code {
             ErrorCode::Limit => close_code::LIMIT,
             ErrorCode::Io => close_code::IO_ERROR,
@@ -290,6 +293,57 @@ pub(crate) async fn resolve(
             format!("no {family} address for {host}"),
         )
     })
+}
+
+/// Resolves a host name or IP literal to all its addresses, filtered by `dns`.
+pub(crate) async fn lookup_all(
+    host: &str,
+    dns: Option<DnsQueryType>,
+    limits: &Limits,
+) -> Result<Vec<IpAddr>, Reject> {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = literal.parse::<IpAddr>() {
+        return Ok(vec![ip.to_canonical()]);
+    }
+    if !is_host_name(host) {
+        return Err(Reject::new(
+            ErrorCode::InvalidInput,
+            format!("invalid host name {host:?}"),
+        ));
+    }
+    let lookup = tokio::net::lookup_host((host, 0));
+    let addrs = match tokio::time::timeout(limits.resolve_timeout, lookup).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(err)) => {
+            return Err(Reject::new(
+                ErrorCode::NameNotResolved,
+                format!("resolving {host}: {err}"),
+            ));
+        }
+        Err(_) => {
+            return Err(Reject::new(
+                ErrorCode::NameNotResolved,
+                format!("resolving {host}: timed out"),
+            ));
+        }
+    };
+    let mut ips: Vec<IpAddr> = Vec::new();
+    for ip in addrs.map(|addr| addr.ip().to_canonical()) {
+        if dns.is_none_or(|dns| dns.matches(&ip)) && !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    if ips.is_empty() {
+        let family = dns.map_or("", DnsQueryType::name);
+        return Err(Reject::new(
+            ErrorCode::NameNotResolved,
+            format!("no {family} address for {host}"),
+        ));
+    }
+    Ok(ips)
 }
 
 /// Returns whether `host` looks like a DNS name.
@@ -598,7 +652,7 @@ fn canonical(addr: SocketAddr) -> SocketAddr {
 }
 
 /// Sends an ERROR frame, or returns a close code if the WebSocket failed.
-async fn send_error(ws: &mut WebSocket, code: ErrorCode, message: &str) -> Result<(), u16> {
+pub(crate) async fn send_error(ws: &mut WebSocket, code: ErrorCode, message: &str) -> Result<(), u16> {
     let mut out = Vec::new();
     encode_error(&ErrorFrame { code, message }, &mut out);
     ws.send(Message::Binary(out.into()))
@@ -607,7 +661,7 @@ async fn send_error(ws: &mut WebSocket, code: ErrorCode, message: &str) -> Resul
 }
 
 /// Sends a close frame with `code` and a short reason.
-async fn close(mut ws: WebSocket, code: u16) {
+pub(crate) async fn close(mut ws: WebSocket, code: u16) {
     let reason = match code {
         close_code::REVOKED => "revoked",
         close_code::SETTING_OFF => "setting off",
@@ -631,7 +685,7 @@ async fn close(mut ws: WebSocket, code: u16) {
 pub(crate) struct SessionGuard {
     host: UdpHost,
     id: u64,
-    tab: TabId,
+    pub(crate) tab: TabId,
 }
 
 impl Drop for SessionGuard {
@@ -644,7 +698,7 @@ impl Drop for SessionGuard {
 
 impl UdpHost {
     /// Validates a HELLO token for `origin` and registers a session.
-    fn register(
+    pub(crate) fn register(
         &self,
         token: &Token,
         origin: &str,
