@@ -6,6 +6,7 @@
 //
 // Env: SERVER  command for the native server (default "iroh-echo serve")
 //      TEST_HOST command for the host (default "cargo run -q -p webview-sockets-host --example test-host --")
+//      PAGE=p3.html for the wasm32-wasip3 build
 //      HEADED=1 print the URL and keep the servers running instead of starting Chrome
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -38,7 +39,7 @@ const host = start(
   ["--dir", here, "--auto-grant"],
 );
 const [, hostPort] = await firstLine(host, /listening on 127\.0\.0\.1:(\d+)/);
-const url = `http://test.localhost:${hostPort}/?id=${id}&addr=127.0.0.1:${serverPort}&mib=${mib}${extra ? `&${extra}` : ""}`;
+const url = `http://test.localhost:${hostPort}/${process.env.PAGE ?? ""}?id=${id}&addr=127.0.0.1:${serverPort}&mib=${mib}${extra ? `&${extra}` : ""}`;
 console.log(`server ${id} on udp ${serverPort}\npage ${url}`);
 if (process.env.HEADED) {
   console.log("open the URL in Chrome (137+, JSPI); Ctrl-C to stop");

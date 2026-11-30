@@ -1,4 +1,4 @@
-// Runs the iroh-echo component (pkg/iroh-echo/) as `iroh-echo dial <id> <addr>`.
+// Runs the iroh-echo component (pkg/iroh-echo/, or pkg/iroh-echo-p3/ from p3.html) as `iroh-echo dial <id> <addr>`.
 // Query parameters: id, addr (ip:port, may repeat), mib, pings, connects.
 // With `id` in the URL it starts at once; the title becomes
 // "IROH-WASI PASS <RESULT json>" or "IROH-WASI FAIL <error>" for run-chrome.mjs.
@@ -36,7 +36,7 @@ async function run(id, addrs, mib) {
   log.textContent += `$ ${args.join(" ")}\n`;
   const t0 = performance.now();
   try {
-    const { run } = await import("./pkg/iroh-echo/iroh-echo.js");
+    const { run } = await import(window.IROH_WASI_COMPONENT ?? "./pkg/iroh-echo/iroh-echo.js");
     log.textContent += `component loaded in ${(performance.now() - t0).toFixed(0)} ms\n`;
     await run.run();
   } catch (err) {
