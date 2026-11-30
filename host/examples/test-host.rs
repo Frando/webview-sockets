@@ -18,6 +18,7 @@ use std::{net::SocketAddr, path::PathBuf};
 
 use axum::{
     Router,
+    serve::ListenerExt,
     extract::State,
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
@@ -112,6 +113,13 @@ async fn main() -> Result<()> {
         .await
         .std_context("bind")?;
     let port = listener.local_addr().std_context("local addr")?.port();
+    // Without TCP_NODELAY, small socket messages wait for the browser's
+    // delayed ACK (about 40 ms per round trip).
+    let listener = listener.tap_io(|tcp| {
+        if let Err(err) = tcp.set_nodelay(true) {
+            warn!(%err, "set TCP_NODELAY");
+        }
+    });
     info!(dir = %args.dir.display(), store = %store.display(), auto_grant = args.auto_grant, "serving");
     println!("test-host listening on 127.0.0.1:{port}");
     println!("open http://test.localhost:{port}/");

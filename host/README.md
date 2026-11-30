@@ -15,6 +15,10 @@ for the page API and the security model.
   `webview-sockets-proto`.
 - `BridgeRequest`, `bridge_reply`, `reply_script`: the bridge messages.
 
+Set `TCP_NODELAY` on the server's connections (with axum:
+`listener.tap_io(|tcp| { let _ = tcp.set_nodelay(true); })`). Without it,
+small socket messages wait for delayed ACKs, about 40 ms per round trip.
+
 The app provides the HTTP server, the bridge, the permission prompt, and
 the tab lifecycle calls (`tab_navigated` when the main frame navigates,
 `tab_closed`).
