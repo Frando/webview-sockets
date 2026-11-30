@@ -32,6 +32,10 @@ same API, so the same code runs in both places.
   Rust and JavaScript.
 - [`demos`](demos/README.md): JS and wasm demo pages, and the `udp-echo`
   server.
+- [`wasi`](wasi): `wasi:sockets` (WASI 0.2 and 0.3) for WASI components
+  transpiled with jco, so Rust code built for `wasm32-wasip2`/`wasip3`
+  (tokio, iroh) uses host sockets in the page. Experimental, UDP only.
+  Example: [`examples/iroh-wasi`](examples/iroh-wasi/README.md).
 
 Used by the [iroh-link](https://github.com/Frando/iroh-link) browser on
 Android and desktop. Builds:
