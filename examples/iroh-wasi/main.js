@@ -1,5 +1,6 @@
 // Runs the iroh-echo component (pkg/iroh-echo/, or pkg/iroh-echo-p3/ from p3.html) as `iroh-echo dial <id> <addr>`.
-// Query parameters: id, addr (ip:port, may repeat), mib, pings, connects.
+// Query parameters: id, addr (ip:port, may repeat), mib, pings, connects,
+// chacha=1 (prefer ChaCha20-Poly1305).
 // With `id` in the URL it starts at once; the title becomes
 // "IROH-WASI PASS <RESULT json>" or "IROH-WASI FAIL <error>" for run-chrome.mjs.
 import { _setArgs, _setStdout, _setStderr } from "@bytecodealliance/preview2-shim/cli";
@@ -32,6 +33,7 @@ _setStderr(lineWriter("[stderr] "));
 async function run(id, addrs, mib) {
   const args = ["iroh-echo", "dial", id, ...addrs, "--mib", String(mib)];
   for (const name of ["pings", "connects"]) if (params.get(name)) args.push(`--${name}`, params.get(name));
+  if (params.get("chacha")) args.push("--chacha");
   _setArgs(args);
   log.textContent += `$ ${args.join(" ")}\n`;
   const t0 = performance.now();
