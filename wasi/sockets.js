@@ -56,6 +56,16 @@ function parseIpv6(text) {
   return [...left, ...new Array(8 - left.length - right.length).fill(0), ...right];
 }
 
+// Whether `remote` (a wasi ipv6 socket address) can be reached from `sock`:
+// loopback and link-local always, other addresses only if the host reports a
+// (non-link-local) IPv6 interface address for the socket.
+function reachableIpv6(sock, remote) {
+  const [first] = remote.val.address;
+  const loopback = ipText(remote) === "0:0:0:0:0:0:0:1";
+  const linkLocal = (first & 0xffc0) === 0xfe80;
+  return loopback || linkLocal || (sock.interfaceAddrs ?? []).some((addr) => addr.address.includes(":"));
+}
+
 function socketAddress(address, port) {
   if (address.includes(":")) {
     return { tag: "ipv6", val: { port, flowInfo: 0, address: parseIpv6(address), scopeId: 0 } };
@@ -519,6 +529,10 @@ class UdpSocket extends WasiResource {
   stream(remoteAddress) {
     if (!this._bound) throw "invalid-state";
     const state = this._state;
+    // A host connect() fails without a route; the bridge has no connect, so
+    // treat a host without IPv6 interface addresses as having no IPv6 route.
+    // Programs probe IPv6 this way (netwatch on WASI).
+    if (remoteAddress?.tag === "ipv6" && !reachableIpv6(state.sock, remoteAddress)) throw "remote-unreachable";
     state.remote = remoteAddress;
     const incoming = new IncomingDatagramStream();
     incoming._state = state;
